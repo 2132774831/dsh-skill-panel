@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Skill manager",
+    "description": "Manage the skills installed on this machine. Settings → Skill manager lets you switch each skill on or off (usage only, files on disk are untouched), delete user-installed skills after a confirmation dialog (they are moved to the plugin’s local trash; built-in skills cannot be deleted), bundle skills into named modes, and install new skills from a URL or a local folder. A “Header skill status” switch at the top of the page hides the conversation-header status completely when off. The header shows the active mode and skills in use, or “No skill in use”; click it to open a quick control panel and switch modes or return to default. When you say “use the <name> mode” or “just use <skill>”, the assistant calls its skill_manager tool to change what is active in that session. Disabled skills and skills outside the active mode disappear from the model’s skill catalog and cannot be loaded by the skill tool or /name; the on/off switches are global, mode switches are per session."
+  }
+}

@@ -1,0 +1,4 @@
+# dsh-skill-panel —— Skill 管理（宿主侧：provider 遮蔽 + skill_manager 工具 + 设置/指示器 API）
+- insert:
+    - id: skill-panel
+      name: './index.js'
