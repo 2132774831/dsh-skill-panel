@@ -1,11 +1,12 @@
 /**
  * dsh-skill-panel — Skill 管理（宿主半侧）
  *
- * 它做四件事：
+ * 它做这些事：
  *   1. 全局启用 / 停用已安装的 skill（设置页的开关）。
  *   2. 把若干 skill 组合成「模式」，并在会话里按模式切换生效范围。
- *   3. 给模型 skill_manager 工具：用户说「用 XX 模式 / 单独用 XX / 本会话别用 XX」时由助手来调。
- *   4. 对话右上角指示器 + 设置页的 HTTP API；外加从链接或本机目录安装 skill。
+ *   3. 「常驻」skill：始终可用，不受全局停用与模式过滤影响，但仍由用户显式开关（不是自动加载全文）。
+ *   4. 给模型 skill_manager 工具：用户说「用 XX 模式 / 单独用 XX / 本会话别用 XX」时由助手来调。
+ *   5. 对话右上角指示器 + 设置页的 HTTP API；外加从链接或本机目录安装 skill。
  *
  * 生效原理（不碰预设、不改用户 patch）：
  *   每个 agent 的作用域里注册一个同名遮蔽 provider（name = skill-panel）。
@@ -28,7 +29,7 @@ export const name = 'skill-panel'
 export const inject = ['tools', 'skills']
 
 const NS = 'skill-panel'
-const VERSION = '0.2.0'
+const VERSION = '0.3.0'
 const SHADOW_PROVIDER = 'skill-panel'
 const ROUTE_BASE = '/dsh-skill-panel'
 const GUIDE_SECTION = 'skill-panel:guide'
@@ -97,11 +98,14 @@ function normalizeSession(raw) {
 }
 
 function normalizeState(raw) {
-  const out = { version: 1, showHeaderStatus: true, disabled: [], modes: [], sessions: {} }
+  const out = { version: 2, showHeaderStatus: true, resident: [], disabled: [], modes: [], sessions: {} }
   if (!raw || typeof raw !== 'object') return out
   // 缺省显示（老状态文件升级上来也默认开）；只有显式 false 才隐藏右上角状态。
   out.showHeaderStatus = raw.showHeaderStatus !== false
-  out.disabled = uniqueStrings(raw.disabled).filter(n => SKILL_NAME_RE.test(n))
+  // 常驻名单：老状态文件没有这个字段 → 空（全部按原逻辑受控）。
+  out.resident = uniqueStrings(raw.resident).filter(n => SKILL_NAME_RE.test(n))
+  // 常驻永远启用：即使旧状态里同一个名字也在 disabled，升级时以常驻为准。
+  out.disabled = uniqueStrings(raw.disabled).filter(n => SKILL_NAME_RE.test(n) && !out.resident.includes(n))
   if (Array.isArray(raw.modes)) {
     for (const m of raw.modes) {
       if (!m || typeof m !== 'object') continue
@@ -123,6 +127,8 @@ function normalizeState(raw) {
       out.sessions[id] = normalizeSession(s)
     }
   }
+  // 常驻也不受会话级停用影响：清掉旧记录里与常驻冲突的 blocked 项。
+  for (const s of Object.values(out.sessions)) s.blocked = s.blocked.filter(n => !out.resident.includes(n))
   return out
 }
 
@@ -177,11 +183,34 @@ function touchSession(s) {
   s.updatedAt = Date.now()
 }
 
-function isAllowed(skillsDisabled, session, skillName) {
+function isAllowed(skillsDisabled, session, skillName, residentNames = []) {
+  // 常驻是最高优先级的「始终可用」：无视全局停用、会话停用和当前模式的 active 过滤。
+  if (residentNames.includes(skillName)) return true
   if (skillsDisabled.includes(skillName)) return false
   if (session.blocked.includes(skillName)) return false
   if (session.active !== null && !session.active.includes(skillName)) return false
   return true
+}
+
+function isResidentSkill(skillName) {
+  return state.resident.includes(skillName)
+}
+
+/**
+ * 当前会话实际能看到的 skill 名单（只用于「过滤生效」的模式/单独使用展示）。
+ * 默认状态 active === null 时返回 []（默认不列全部候选，右上角只显示最近实际调用过的）。
+ * 常驻 skill 永远追加在名单里，即使它不在模式勾选或会话 active 里。
+ */
+function effectiveActiveSkills(s, knownSet) {
+  if (!s || s.active === null) return []
+  const has = (n) => !!(knownSet && typeof knownSet.has === 'function' && knownSet.has(n))
+  const out = []
+  for (const n of [...s.active, ...state.resident]) {
+    if (out.includes(n) || !has(n)) continue
+    if (!isResidentSkill(n) && (state.disabled.includes(n) || s.blocked.includes(n))) continue
+    out.push(n)
+  }
+  return out
 }
 
 function findMode(ref) {
@@ -250,7 +279,7 @@ function computeHidden(rec) {
   const s = sessionOf(rec.agent.id)
   const hidden = []
   for (const name of rec.known.keys()) {
-    if (!isAllowed(state.disabled, s, name)) hidden.push(name)
+    if (!isAllowed(state.disabled, s, name, state.resident)) hidden.push(name)
   }
   return hidden
 }
@@ -508,9 +537,10 @@ function sessionView(sessionId, knownOverride) {
   const known = knownOverride || new Set(installedMapFromRuntime().keys())
   const s = sessionOf(sessionId)
   const mode = s.modeId ? state.modes.find(m => m.id === s.modeId) || null : null
-  const ok = (n) => known.has(n) && !state.disabled.includes(n) && !s.blocked.includes(n)
-  const activeSkills = s.active !== null ? s.active.filter(ok) : []
-  const invoked = s.invoked.filter(n => known.has(n) && !state.disabled.includes(n) && !s.blocked.includes(n)).slice(0, 6)
+  // 常驻 skill 无视全局停用和会话级停用；普通 skill 仍按原来的规则过滤。
+  const ok = (n) => known.has(n) && (isResidentSkill(n) || (!state.disabled.includes(n) && !s.blocked.includes(n)))
+  const activeSkills = effectiveActiveSkills(s, known)
+  const invoked = s.invoked.filter(ok).slice(0, 6)
   const shown = s.active !== null ? activeSkills : invoked.slice(0, 4)
   let label = ''
   let kind = 'none'
@@ -551,6 +581,7 @@ async function buildSnapshot(sessionId) {
       source: s.source || 'custom',
       provider: s.provider || '',
       enabled: !state.disabled.includes(s.name),
+      resident: isResidentSkill(s.name),
       modelInvocable: !!(s.invocation && s.invocation.modelInvocable),
       userInvocable: !!(s.invocation && s.invocation.userInvocable),
       deletable: deletableNames.has(s.name),
@@ -565,6 +596,7 @@ async function buildSnapshot(sessionId) {
     trashDir: TRASH_DIR,
     ui: { showHeaderStatus: state.showHeaderStatus !== false },
     skills,
+    resident: state.resident.filter(n => installed.has(n)),
     modes: state.modes.map(m => ({ id: m.id, name: m.name, description: m.description || '', skills: [...m.skills] })),
     disabled: [...state.disabled],
     session: view ? view.session : null,
@@ -577,16 +609,18 @@ async function buildSnapshot(sessionId) {
 function describeSessionForGuide(sessionId) {
   const s = sessionOf(sessionId)
   const inst = installedMapFromRuntime()
-  const ok = (n) => inst.has(n) && !state.disabled.includes(n) && !s.blocked.includes(n)
-  const activeSkills = s.active !== null ? s.active.filter(ok) : []
+  const ok = (n) => inst.has(n) && (isResidentSkill(n) || (!state.disabled.includes(n) && !s.blocked.includes(n)))
+  const activeSkills = effectiveActiveSkills(s, inst)
   const activeMode = s.modeId ? state.modes.find(m => m.id === s.modeId) : null
+  const pinned = state.resident.filter(n => inst.has(n))
   const bits = []
   if (s.active !== null) {
     if (activeMode) bits.push('模式「' + activeMode.name + '」生效中，只允许这些 skill：' + (activeSkills.length ? activeSkills.join('、') : '（空：模式里的 skill 都没装或被停用）'))
     else bits.push('单独启用中，只允许这些 skill：' + (activeSkills.length ? activeSkills.join('、') : '（空）'))
   } else {
-    bits.push('默认：所有全局启用的 skill 都可用（当前 ' + [...inst.keys()].filter(n => !state.disabled.includes(n)).length + ' 个）')
+    bits.push('默认：所有全局启用的 skill 与常驻 skill 都可用（当前 ' + [...inst.keys()].filter(n => isResidentSkill(n) || !state.disabled.includes(n)).length + ' 个）')
   }
+  if (pinned.length) bits.push('常驻可用（不受停用和模式过滤影响）：' + pinned.join('、'))
   if (s.blocked.length) bits.push('本会话额外停用：' + s.blocked.join('、'))
   if (s.invoked.length) bits.push('本会话最近加载过：' + s.invoked.slice(0, 5).join('、'))
   return bits.join('；')
@@ -604,6 +638,9 @@ function buildGuide(sessionId) {
       }
     } else {
       lines.push('目前还没有自定义模式（用户可以在 设置 → Skill 管理 里创建）。')
+    }
+    if (state.resident.length) {
+      lines.push('常驻 skill（任何模式下都可用，不受停用影响；仍然只在需要时按需调用，不会自动加载全文）：' + state.resident.join('、'))
     }
     lines.push('本会话当前状态：' + describeSessionForGuide(sessionId))
     lines.push('调用方式：`skill_manager({action:"use_mode", name:"模式名"})` 切到某模式；`{action:"use_skill", name:"skill名"}` 单独用/加挂某个 skill；`{action:"disable_skill", name:"skill名"}` 本会话停用；`{action:"enable_skill", name:"skill名"}` 恢复/加挂；`{action:"clear"}` 退出模式、恢复默认全部可用；`{action:"status"}` 查看全部。')
@@ -623,10 +660,12 @@ function formatStatus(agentId) {
   const inst = installedMapFromRuntime()
   const names = [...inst.keys()].sort()
   const enabled = names.filter(n => !state.disabled.includes(n))
+  const pinned = state.resident.filter(n => inst.has(n))
   const lines = []
   lines.push('【Skill 面板状态】')
-  lines.push('已安装 ' + names.length + ' 个：启用 ' + enabled.length + '，停用 ' + (names.length - enabled.length) + (names.length ? '（停用：' + names.filter(n => state.disabled.includes(n)).join('、') + '）' : ''))
+  lines.push('已安装 ' + names.length + ' 个：启用 ' + enabled.length + '（其中常驻 ' + pinned.length + '），停用 ' + (names.length - enabled.length) + (names.length ? '（停用：' + names.filter(n => state.disabled.includes(n)).join('、') + '）' : ''))
   lines.push('已启用：' + (enabled.length ? enabled.join('、') : '（无）'))
+  lines.push('常驻 skill（任何模式下都可用，不受停用影响）：' + (pinned.length ? pinned.join('、') : '（暂无）'))
   if (state.modes.length) {
     lines.push('模式：')
     for (const m of state.modes) lines.push('- ' + m.name + '：' + (m.skills.length ? m.skills.join('、') : '（空）') + (m.description ? ' — ' + m.description : ''))
@@ -635,14 +674,13 @@ function formatStatus(agentId) {
   }
   if (agentId) {
     const s = sessionOf(agentId)
-    const ok = (n) => inst.has(n) && !state.disabled.includes(n) && !s.blocked.includes(n)
     const mode = s.modeId ? state.modes.find(m => m.id === s.modeId) : null
     let cur
     if (s.active !== null) {
-      const act = s.active.filter(ok)
+      const act = effectiveActiveSkills(s, inst)
       cur = (mode ? '模式「' + mode.name + '」' : '单独启用') + '：' + (act.length ? act.join('、') : '（空）')
     } else {
-      cur = '默认（所有全局启用的 skill 都可用）'
+      cur = '默认（所有全局启用的 skill 与常驻 skill 都可用）'
     }
     lines.push('本会话：' + cur + (s.blocked.length ? '；另外停用：' + s.blocked.join('、') : ''))
     lines.push('本会话最近加载的 skill：' + (s.invoked.length ? s.invoked.join('、') : '（暂无）'))
@@ -656,7 +694,7 @@ function runTool(args, exec) {
   const nameArg = typeof a.name === 'string' ? a.name.trim() : ''
   const agentId = exec && exec.agent && typeof exec.agent.id === 'string' ? exec.agent.id : null
   const inst = installedMapFromRuntime()
-  const knownEnabled = (n) => inst.has(n) && !state.disabled.includes(n)
+  const knownEnabled = (n) => inst.has(n) && (isResidentSkill(n) || !state.disabled.includes(n))
 
   if (action === 'status') return formatStatus(agentId)
 
@@ -676,8 +714,13 @@ function runTool(args, exec) {
     saveState()
     invalidateOne(agentId)
     const eff = mode.skills.filter(knownEnabled)
-    return '已切换到模式「' + mode.name + '」。生效的 skill：' + (eff.length ? eff.join('、') : '（空：该模式里的 skill 尚未安装或已被全局停用）')
-      + (eff.length < mode.skills.length ? '。注意：' + mode.skills.filter(n => !knownEnabled(n)).join('、') + ' 未安装或在设置里被停用，不会生效。' : '')
+    const pinned = state.resident.filter(n => inst.has(n))
+    const visible = []
+    for (const n of [...eff, ...pinned]) if (!visible.includes(n)) visible.push(n)
+    const missing = mode.skills.filter(n => !knownEnabled(n))
+    return '已切换到模式「' + mode.name + '」。生效的 skill：' + (visible.length ? visible.join('、') : '（空：该模式里的 skill 尚未安装或已被全局停用）')
+      + (missing.length ? '。注意：' + missing.join('、') + ' 未安装或在设置里被停用，不会生效。' : '')
+      + (pinned.length ? '\n常驻 skill 始终可用：' + pinned.join('、') : '')
       + '\n下一轮起，skill 目录只列出这些 skill；要恢复默认请调用 skill_manager({action:"clear"})。'
       + '\n\n' + formatStatus(agentId)
   }
@@ -685,6 +728,7 @@ function runTool(args, exec) {
   if (action === 'use_skill') {
     if (!nameArg) return 'Error: use_skill 需要 name（skill 名）。'
     if (!inst.has(nameArg)) return 'Error: 没有安装名为「' + nameArg + '」的 skill。已启用：' + ([...inst.keys()].filter(knownEnabled).join('、') || '（无）')
+    if (isResidentSkill(nameArg)) return '「' + nameArg + '」是常驻 skill，任何模式下都始终可用，不需要单独启用或加挂。\n\n' + formatStatus(agentId)
     if (state.disabled.includes(nameArg)) return 'Error: 「' + nameArg + '」在设置里被全局停用了，请先在 设置 → Skill 管理 里启用它。'
     const s = ensureSession(agentId)
     let msg
@@ -711,6 +755,7 @@ function runTool(args, exec) {
   if (action === 'enable_skill') {
     if (!nameArg) return 'Error: enable_skill 需要 name（skill 名）。'
     if (!inst.has(nameArg)) return 'Error: 没有安装名为「' + nameArg + '」的 skill。'
+    if (isResidentSkill(nameArg)) return '「' + nameArg + '」是常驻 skill，已经在所有模式下可用，无需恢复或加挂。\n\n' + formatStatus(agentId)
     if (state.disabled.includes(nameArg)) return 'Error: 「' + nameArg + '」在设置里被全局停用了，请先在 设置 → Skill 管理 里启用它。'
     const s = ensureSession(agentId)
     let msg
@@ -738,6 +783,7 @@ function runTool(args, exec) {
   if (action === 'disable_skill') {
     if (!nameArg) return 'Error: disable_skill 需要 name（skill 名）。'
     if (!inst.has(nameArg)) return 'Error: 没有安装名为「' + nameArg + '」的 skill。'
+    if (isResidentSkill(nameArg)) return 'Error: 「' + nameArg + '」是常驻 skill，不受本会话停用影响；请让用户在 设置 → Skill 管理 里取消常驻。'
     const s = ensureSession(agentId)
     let msg
     if (s.active === null && s.blocked.includes(nameArg)) {
@@ -766,7 +812,7 @@ function runTool(args, exec) {
     touchSession(s)
     saveState()
     invalidateOne(agentId)
-    return '已退出模式并清空本会话的 skill 选择，恢复默认：所有全局启用的 skill 都可用。\n\n' + formatStatus(agentId)
+    return '已退出模式并清空本会话的 skill 选择，恢复默认：所有全局启用的 skill 与常驻 skill 都可用。\n\n' + formatStatus(agentId)
   }
 
   return 'Error: 不认识的 action「' + action + '」。可用：status / use_mode / use_skill / enable_skill / disable_skill / clear。'
@@ -782,6 +828,7 @@ const skillManagerTool = {
     + 'enable_skill=恢复本会话停用的 skill 或加挂（name）；'
     + 'disable_skill=本会话停用某个 skill，模型目录和 /name 都不再提供它（name）；'
     + 'clear=退出模式、清空本会话所有 skill 级选择，恢复默认全部可用。'
+    + '标了「常驻」的 skill 在任何模式下都始终可用，不能被本工具停用；常驻开关由用户在设置里管理。'
     + '只影响当前会话的生效范围；全局启用/停用和模式定义由用户在「设置 → Skill 管理」里改。'
     + '用户说「用 XX 模式」「切到 XX 模式」「单独用 XX skill」「本会话别用 XX」「退出模式」时调用本工具，不要只口头答应。',
   parameters: {
@@ -1143,6 +1190,7 @@ function moveUserSkillToTrash(target, skillName) {
  */
 function deleteUserSkill(skillName) {
   if (!SKILL_NAME_RE.test(skillName)) throw new PanelError('skill 名称不合法')
+  if (isResidentSkill(skillName)) throw new PanelError('「' + skillName + '」正在常驻，请先在设置里取消常驻，再删除。', 409)
   const entry = scanUserSkillEntries().find(e => e.name === skillName)
   if (!entry) {
     if (installedMapFromRuntime().has(skillName)) {
@@ -1161,6 +1209,7 @@ function deleteUserSkill(skillName) {
   }
   // 清掉所有引用：全局停用名单、模式、各会话的生效/加挂/停用/最近使用
   state.disabled = state.disabled.filter(n => n !== skillName)
+  state.resident = state.resident.filter(n => n !== skillName)
   for (const m of state.modes) m.skills = m.skills.filter(n => n !== skillName)
   for (const s of Object.values(state.sessions)) {
     if (Array.isArray(s.active)) s.active = s.active.filter(n => n !== skillName)
@@ -1282,12 +1331,36 @@ async function handleApi(req, res) {
       if (typeof b.enabled !== 'boolean') throw new PanelError('enabled 必须是 true 或 false')
       const inst = installedMapFromRuntime()
       if (!inst.has(skillName)) throw new PanelError('没有安装名为「' + skillName + '」的 skill', 404)
+      if (!b.enabled && isResidentSkill(skillName)) {
+        throw new PanelError('「' + skillName + '」正在常驻，始终启用；请先取消常驻，再关闭全局开关。', 409)
+      }
       if (b.enabled) state.disabled = state.disabled.filter(n => n !== skillName)
       else if (!state.disabled.includes(skillName)) state.disabled = [...state.disabled, skillName]
       saveState()
       invalidateAll()
       scheduleRefreshAll()
       sendJson(res, 200, Object.assign(await buildSnapshot(typeof b.sessionId === 'string' ? b.sessionId : ''), { saved: 'skill', name: skillName, enabled: b.enabled }))
+      return
+    }
+
+    if (route === '/skill/resident') {
+      const skillName = typeof b.name === 'string' ? b.name.trim() : ''
+      if (!SKILL_NAME_RE.test(skillName)) throw new PanelError('skill 名称不合法')
+      if (typeof b.resident !== 'boolean') throw new PanelError('resident 必须是 true 或 false')
+      const inst = installedMapFromRuntime()
+      if (!inst.has(skillName)) throw new PanelError('没有安装名为「' + skillName + '」的 skill', 404)
+      if (b.resident) {
+        if (!state.resident.includes(skillName)) state.resident = [...state.resident, skillName]
+        // 常驻始终启用：同步清掉全局停用与会话级停用，避免状态里留下互相矛盾的记录。
+        state.disabled = state.disabled.filter(n => n !== skillName)
+        for (const s of Object.values(state.sessions)) s.blocked = s.blocked.filter(n => n !== skillName)
+      } else {
+        state.resident = state.resident.filter(n => n !== skillName)
+      }
+      saveState()
+      invalidateAll()
+      scheduleRefreshAll()
+      sendJson(res, 200, Object.assign(await buildSnapshot(typeof b.sessionId === 'string' ? b.sessionId : ''), { saved: 'resident', name: skillName, pinned: b.resident }))
       return
     }
 
@@ -1471,7 +1544,7 @@ export function apply(ctx) {
           const orig = rec ? rec.known.get(n) : undefined
           if (orig && orig.invocation && orig.invocation.userInvocable === false) continue
           if (rec && !rec.known.has(n)) continue
-          if (!isAllowed(state.disabled, s, n)) continue
+          if (!isAllowed(state.disabled, s, n, state.resident)) continue
           recordInvocation(agent.id, n)
         }
       } catch { /* ignore */ }

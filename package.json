@@ -1,7 +1,7 @@
 {
   "name": "@qingson/dsh-skill-panel",
-  "version": "0.2.0",
-  "description": "Skill 管理：启用/停用已安装的 skill、弹窗确认后删除用户 skill、把若干 skill 组合成模式并在对话中切换；右上角状态可点击弹出控制面板，也可在设置里关闭显示；支持从链接或本机文件夹一键安装。",
+  "version": "0.3.0",
+  "description": "Skill 管理：启用/停用已安装的 skill、把常用 skill 设为常驻（不受全局停用和模式过滤影响、始终可用但仍按需调用）、弹窗确认后删除用户 skill、把若干 skill 组合成模式并在对话中切换；右上角状态可点击弹出控制面板，也可在设置里关闭显示；支持从链接或本机文件夹一键安装。",
   "keywords": [
     "deepseek-harness",
     "dsh",

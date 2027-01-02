@@ -1,7 +1,7 @@
 /**
  * dsh-skill-panel — 浏览器半侧
  *
- * 1) 设置页「Skill 管理」：已安装 skill 的启用/停用开关、删除（弹窗确认后移入回收站）、
+ * 1) 设置页「Skill 管理」：已安装 skill 的启用/停用开关、常驻（始终可用）开关、删除（弹窗确认后移入回收站）、
  *    右上角状态显示开关、模式的新建/编辑/删除、从链接或本机目录一键安装。
  * 2) 对话右上角（conversation.session.header.utilities）的指示器：显示当前模式/正在使用的 skill，
  *    没有就显示「暂无 skill 调用」；点击弹出快捷控制面板（shell.overlay），可切模式/恢复默认。
@@ -37,13 +37,13 @@ window.__ModuleLoader__.load({
     var TEXT = {
       zh: {
         title: 'Skill 管理',
-        subtitle: '管好本机装着的 skill：在这里开关它们、把几个组合成模式、删除不用的，或者一键安装新的。点对话右上角的 Skill 状态还能直接切模式。',
+        subtitle: '管好本机装着的 skill：在这里开关它们、把几个组合成模式、把常用的设为常驻、删除不用的，或者一键安装新的。点对话右上角的 Skill 状态还能直接切模式。',
         refresh: '刷新', refreshing: '刷新中…', refreshed: '已是最新。',
         refreshFail: function (msg) { return '刷新失败：' + msg + '（当前显示上次结果）' },
         loading: '正在读取 skill 列表…', loadFail: '读取失败：', retry: '重试',
         actionFail: '操作失败：',
         skillsTitle: '已安装的 Skill',
-        skillsHint: '停用只是不让模型和 /name 用它，不会动文件；删除才会把文件移走（先移入插件回收站）。全局开关对所有会话生效。',
+        skillsHint: '停用只是不让模型和 /name 用它，不会动文件；删除才会把文件移走（先移入插件回收站）。全局开关对所有会话生效。「常驻」的 skill 始终可用：不受全局停用和模式过滤影响，仍然只在需要时按需调用；想停用或删除要先取消常驻。',
         enabledOf: function (a, b) { return '已启用 ' + a + ' / 共 ' + b + ' 个' },
         on: '启用中', off: '已停用', onlyManual: '仅手动 /name', tagMissing: '未找到',
         pendingTag: '处理中…',
@@ -51,7 +51,7 @@ window.__ModuleLoader__.load({
         searchPh: '搜索 skill 名称或说明…', searchLabel: '搜索已安装的 skill', searchNone: '没有匹配的 skill。',
         jumpSkills: '已安装 Skill', jumpModes: 'Skill 模式', jumpInstall: '安装 Skill',
         modesTitle: 'Skill 模式',
-        modesHint: '把几个 skill 打包成一个模式，比如「写作模式」。在对话里直接说「用 XX 模式」，助手就会切换过去；这时模型只能看到这个模式里的 skill。',
+        modesHint: '把几个 skill 打包成一个模式，比如「写作模式」。在对话里直接说「用 XX 模式」，助手就会切换过去；这时模型只能看到这个模式里的 skill（设为常驻的 skill 始终额外可用）。',
         noModes: '还没有模式。点下面的「新建模式」，把常用的 skill 组合起来。',
         newMode: '新建模式', edit: '编辑', del: '删除', confirmDel: '确认删除', delDone: '模式已删除，正在用它的会话已回到默认。',
         delWarn: function (name) { return '确定删除模式「' + name + '」？正在用它的会话会回到默认（所有已启用的 skill 都可用）。' },
@@ -86,11 +86,20 @@ window.__ModuleLoader__.load({
         deleteSkillConfirm: '确认删除', deleteSkillBusy: '正在删除…',
         deleteSkillDone: function (name) { return '已删除 skill「' + name + '」，文件已移入插件回收站。' },
         builtinNoDelete: '内置或由其他目录提供的 skill，不能在这里删除',
+        residentBtn: '常驻', residentTag: '📌 常驻',
+        residentSetTitle: function (name) { return '把「' + name + '」设为常驻：任何模式下都可用，不受全局停用影响；仍然只在需要时调用' },
+        residentUnsetTitle: function (name) { return '取消「' + name + '」的常驻：恢复受全局开关和模式过滤控制' },
+        residentOnMsg: function (name) { return '已将「' + name + '」设为常驻：任何模式下都可用，全局停用不会影响它；正常仍按需调用。' },
+        residentOffMsg: function (name) { return '已取消「' + name + '」的常驻：从现在起重新受全局开关和模式过滤控制。' },
+        residentLockedOn: '常驻 skill 始终启用；先取消常驻才能关闭全局开关',
+        residentNoDelete: '常驻 skill 不能删除；先取消常驻',
+        residentCount: function (n) { return ' · 常驻 ' + n + ' 个' },
         panelTitle: 'Skill 控制面板',
         panelClose: '关闭',
         panelLoading: '正在读取当前会话…', panelError: '读取失败：',
         panelWorking: '正在切换…',
-        panelDefault: '默认：所有已启用的 skill 都可用',
+        panelDefault: '默认：所有已启用的 skill 与常驻 skill 都可用',
+        panelResident: '常驻可用（按需调用）',
         panelMode: function (name) { return '模式：' + name },
         panelCurrent: '当前', panelModes: '切换模式', panelActions: '快捷操作',
         panelNoModes: '还没有模式。可在 设置 → Skill 管理 里创建。',
@@ -101,13 +110,13 @@ window.__ModuleLoader__.load({
       },
       en: {
         title: 'Skill manager',
-        subtitle: 'Manage the skills installed on this machine: switch them on or off, bundle them into modes, delete ones you no longer use, or install new ones. Click the skill status in the conversation header to switch modes.',
+        subtitle: 'Manage the skills installed on this machine: switch them on or off, bundle them into modes, pin the ones you always want available, delete ones you no longer use, or install new ones. Click the skill status in the conversation header to switch modes.',
         refresh: 'Refresh', refreshing: 'Refreshing…', refreshed: 'Up to date.',
         refreshFail: function (msg) { return 'Refresh failed: ' + msg + ' (showing the last result)' },
         loading: 'Loading skills…', loadFail: 'Could not load: ', retry: 'Retry',
         actionFail: 'Action failed: ',
         skillsTitle: 'Installed skills',
-        skillsHint: 'Turning a skill off only hides it from the model and from /name; it does not touch files. Deleting moves the files to the plugin’s local trash. The switch is global and applies to every session.',
+        skillsHint: 'Turning a skill off only hides it from the model and from /name; it does not touch files. Deleting moves the files to the plugin’s local trash. The switch is global and applies to every session. A resident skill is always available: global off switches and mode filters do not hide it, but it is still loaded only when needed. Unpin it before switching it off or deleting it.',
         enabledOf: function (a, b) { return a + ' of ' + b + ' enabled' },
         on: 'On', off: 'Off', onlyManual: 'manual /name only', tagMissing: 'not found',
         pendingTag: 'Working…',
@@ -115,7 +124,7 @@ window.__ModuleLoader__.load({
         searchPh: 'Search skills by name or description…', searchLabel: 'Search installed skills', searchNone: 'No matching skills.',
         jumpSkills: 'Installed', jumpModes: 'Skill modes', jumpInstall: 'Install',
         modesTitle: 'Skill modes',
-        modesHint: 'Bundle several skills into a named mode. Tell the assistant “use the <name> mode” in a conversation and it switches; while a mode is active, the model only sees the skills in that bundle.',
+        modesHint: 'Bundle several skills into a named mode. Tell the assistant “use the <name> mode” in a conversation and it switches; while a mode is active, the model only sees the skills in that bundle (resident skills remain available on top of it).',
         noModes: 'No modes yet. Use “New mode” below to bundle skills you often use together.',
         newMode: 'New mode', edit: 'Edit', del: 'Delete', confirmDel: 'Confirm delete', delDone: 'Mode deleted. Sessions using it went back to the default.',
         delWarn: function (name) { return 'Delete the mode “' + name + '”? Sessions using it return to the default (every enabled skill is available).' },
@@ -150,11 +159,20 @@ window.__ModuleLoader__.load({
         deleteSkillConfirm: 'Delete skill', deleteSkillBusy: 'Deleting…',
         deleteSkillDone: function (name) { return 'Deleted skill “' + name + '”. Its files were moved to the plugin trash.' },
         builtinNoDelete: 'Built-in or externally provided skills cannot be deleted here',
+        residentBtn: 'Resident', residentTag: '📌 resident',
+        residentSetTitle: function (name) { return 'Make “' + name + '” resident: always available in every mode, regardless of the global off switch; still loaded only when needed' },
+        residentUnsetTitle: function (name) { return 'Unpin “' + name + '”: it will follow the global switch and mode filters again' },
+        residentOnMsg: function (name) { return '“' + name + '” is now resident: available in every mode and unaffected by the global off switch; it is still loaded only when needed.' },
+        residentOffMsg: function (name) { return '“' + name + '” is no longer resident: it follows the global switch and mode filters again.' },
+        residentLockedOn: 'A resident skill is always on; unpin it before using the global switch',
+        residentNoDelete: 'A resident skill cannot be deleted; unpin it first',
+        residentCount: function (n) { return ' · ' + n + ' resident' },
         panelTitle: 'Skill control panel',
         panelClose: 'Close',
         panelLoading: 'Reading this session…', panelError: 'Could not load: ',
         panelWorking: 'Switching…',
-        panelDefault: 'Default: every enabled skill is available',
+        panelDefault: 'Default: every enabled skill and resident skill is available',
+        panelResident: 'Resident (loaded on demand)',
         panelMode: function (name) { return 'Mode: ' + name },
         panelCurrent: 'Current', panelModes: 'Switch mode', panelActions: 'Quick actions',
         panelNoModes: 'No modes yet. Create one in Settings → Skill manager.',
@@ -236,7 +254,11 @@ window.__ModuleLoader__.load({
       var base = props.variant === 'primary' ? styles.btnPrimary : props.variant === 'danger' ? styles.btnDanger : styles.btnSecondary
       if (props.small) base = Object.assign({}, base, styles.btnSmall)
       var st = Object.assign({}, base, props.disabled ? { opacity: 0.5, cursor: 'default' } : null, props.style || null)
-      return h('button', { type: 'button', ref: props.buttonRef || undefined, disabled: props.disabled ? true : undefined, onClick: props.onClick, title: props.title, 'aria-label': props.ariaLabel || undefined, style: st, 'data-action': props.action || undefined }, props.children)
+      return h('button', {
+        type: 'button', ref: props.buttonRef || undefined, disabled: props.disabled ? true : undefined, onClick: props.onClick, title: props.title,
+        'aria-label': props.ariaLabel || undefined, 'aria-pressed': props.pressed === undefined ? undefined : (props.pressed ? 'true' : 'false'),
+        style: st, 'data-action': props.action || undefined,
+      }, props.children)
     }
 
     function ToggleSwitch(props) {
@@ -572,17 +594,23 @@ window.__ModuleLoader__.load({
         var session = data.session || {}
         var modes = Array.isArray(data.modes) ? data.modes : []
         var chips = Array.isArray(display.skills) ? display.skills : []
+        var residentNames = Array.isArray(data.resident) ? data.resident : []
         var emptyScoped = display.none === true && !!(display.modeName || display.filtered)
         var summaryTitle = display.filtered
           ? (display.modeName ? tx('panelMode', display.modeName) : tx('pillSingle'))
           : tx('panelDefault')
         var recentLabel = (!display.filtered && display.kind === 'recent' && chips.length) ? tx('pillRecent') : ''
+        var showResident = !display.filtered && residentNames.length > 0
 
         body.push(h('div', { key: 'summary', style: { display: 'flex', flexDirection: 'column', gap: '6px' } },
           h('div', { style: styles.panelSummary }, summaryTitle),
           emptyScoped ? h('div', { style: Object.assign({}, styles.errText, { color: 'var(--dsw-alias-state-warn-primary)' }) }, tx('panelNoAvailable')) : null,
           recentLabel ? h('div', { style: { fontSize: '11px', color: 'var(--dsw-alias-label-secondary)' } }, recentLabel) : null,
-          chips.length ? h('div', { style: styles.panelSkillChips }, chips.map(function (n) { return h('span', { key: n, style: styles.chip }, n) })) : null,
+          chips.length ? h('div', { style: styles.panelSkillChips }, chips.map(function (n) { return h('span', { key: n, title: residentNames.indexOf(n) >= 0 ? tx('residentTag') : undefined, style: residentNames.indexOf(n) >= 0 ? Object.assign({}, styles.chip, { borderColor: 'var(--dsw-alias-brand-primary)' }) : styles.chip }, n) })) : null,
+          showResident ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: '5px' } },
+            h('div', { style: { fontSize: '11px', color: 'var(--dsw-alias-label-secondary)' } }, tx('panelResident')),
+            h('div', { style: styles.panelSkillChips }, residentNames.map(function (n) { return h('span', { key: 'pin-' + n, style: Object.assign({}, styles.chip, { borderColor: 'var(--dsw-alias-brand-primary)' }) }, '📌 ' + n) })),
+          ) : null,
         ))
         body.push(h('div', { key: 'div1', style: styles.panelDivider }))
         body.push(h('div', { key: 'mt', style: styles.panelSectionTitle }, tx('panelModes')))
@@ -640,7 +668,7 @@ window.__ModuleLoader__.load({
       // 列表 = 已安装的 skill ∪ 草稿里已有但当前没找到的名字
       var installedNames = {}
       for (var i = 0; i < skills.length; i++) installedNames[skills[i].name] = true
-      var rows = skills.map(function (s) { return { name: s.name, description: s.description || '', enabled: s.enabled, installed: true } })
+      var rows = skills.map(function (s) { return { name: s.name, description: s.description || '', enabled: s.enabled, resident: !!s.resident, installed: true } })
       for (var j = 0; j < draft.skills.length; j++) {
         var n = draft.skills[j]
         if (!Object.prototype.hasOwnProperty.call(installedNames, n)) rows.push({ name: n, description: '', enabled: false, installed: false })
@@ -689,7 +717,7 @@ window.__ModuleLoader__.load({
             h('input', { type: 'checkbox', checked: checked, disabled: busy, onChange: function () { toggle(r.name) } }),
             h('span', { style: { fontFamily: MONO, fontSize: '12px', whiteSpace: 'nowrap' } }, r.name),
             h('span', { style: styles.pickDesc }, r.description || ''),
-            !r.installed ? h('span', { style: Object.assign({}, styles.tag, styles.tagWarn) }, tx('tagMissing')) : (!r.enabled ? h('span', { style: styles.tag }, tx('off')) : null),
+            !r.installed ? h('span', { style: Object.assign({}, styles.tag, styles.tagWarn) }, tx('tagMissing')) : (r.resident ? h('span', { style: Object.assign({}, styles.tag, styles.tagBrand) }, tx('residentTag')) : (!r.enabled ? h('span', { style: styles.tag }, tx('off')) : null)),
           )
         })),
         h('div', { style: styles.row },
@@ -804,6 +832,8 @@ window.__ModuleLoader__.load({
       for (var i = 0; i < allSkills.length; i++) skillByName[allSkills[i].name] = allSkills[i]
       var enabledCount = 0
       for (var k = 0; k < allSkills.length; k++) if (allSkills[k].enabled) enabledCount++
+      var residentCount = 0
+      for (var rk = 0; rk < allSkills.length; rk++) if (allSkills[rk].resident) residentCount++
       var q = query.trim().toLowerCase()
       var visibleSkills = q ? allSkills.filter(function (s) {
         return String(s.name || '').toLowerCase().indexOf(q) >= 0 || String(s.description || '').toLowerCase().indexOf(q) >= 0
@@ -813,7 +843,7 @@ window.__ModuleLoader__.load({
       var version = (snap.plugin && snap.plugin.version) || ''
 
       function toggleSkill(skill) {
-        if (lock || pendingSkill) return
+        if (lock || pendingSkill || skill.resident) return
         var next = !skill.enabled
         setPendingSkill(skill.name)
         post('/skill', { name: skill.name, enabled: next }).then(function (j) {
@@ -821,6 +851,16 @@ window.__ModuleLoader__.load({
           setNotice({ kind: 'ok', text: LANG === 'zh'
             ? (next ? '已启用「' + skill.name + '」，模型和 /name 可以再次使用它。' : '已停用「' + skill.name + '」，模型和 /name 都不会再调用它（文件没删）。')
             : (next ? 'Enabled “' + skill.name + '”.' : 'Disabled “' + skill.name + '”. Files on disk are untouched.') })
+        }).then(function () { setPendingSkill('') })
+      }
+
+      function toggleResident(skill) {
+        if (lock || pendingSkill) return
+        var next = !skill.resident
+        setPendingSkill(skill.name)
+        post('/skill/resident', { name: skill.name, resident: next }).then(function (j) {
+          if (!j) return
+          setNotice({ kind: 'ok', text: next ? tx('residentOnMsg', skill.name) : tx('residentOffMsg', skill.name) })
         }).then(function () { setPendingSkill('') })
       }
 
@@ -833,7 +873,7 @@ window.__ModuleLoader__.load({
       }
 
       function askDeleteSkill(skill) {
-        if (lock || deleteBusy || !skill || !skill.deletable) return
+        if (lock || deleteBusy || !skill || !skill.deletable || skill.resident) return
         setNotice(null); setDeleteErr('')
         setPendingDeleteSkill(skill)
       }
@@ -968,7 +1008,7 @@ window.__ModuleLoader__.load({
       children.push(h('section', { id: 'dsh-skill-panel-skills', style: styles.card, key: 'skills', 'aria-label': tx('skillsTitle') },
         h('div', { style: styles.cardTitle },
           h('span', null, tx('skillsTitle')),
-          h('span', { style: styles.cardCount }, tx('enabledOf', enabledCount, allSkills.length)),
+          h('span', { style: styles.cardCount }, tx('enabledOf', enabledCount, allSkills.length) + (residentCount ? tx('residentCount', residentCount) : '')),
         ),
         h('p', { style: styles.hint }, tx('skillsHint')),
         allSkills.length === 0 ? null : h('input', {
@@ -977,12 +1017,14 @@ window.__ModuleLoader__.load({
         }),
         allSkills.length === 0 ? h('div', { style: styles.hint }, tx('emptySkills')) : (visibleSkills.length === 0 ? h('div', { style: styles.hint }, tx('searchNone')) : h('div', { role: 'list' }, visibleSkills.map(function (s, idx) {
           var isOn = !!s.enabled
+          var isResident = !!s.resident
           var isPending = pendingSkill === s.name
           return h('div', { key: s.name, role: 'listitem', style: Object.assign({}, styles.skillRow, idx === 0 ? styles.skillRowFirst : null, isOn ? null : { opacity: 0.68 }), 'data-skill': s.name },
             h('div', { style: { display: 'flex', flexDirection: 'column', gap: '3px', minWidth: 0, flex: 1 } },
               h('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } },
                 h('code', { style: styles.skillName }, s.name),
                 h('span', { style: Object.assign({}, styles.tag, !isOn ? styles.tagOff : null) }, isOn ? tx('on') : tx('off')),
+                isResident ? h('span', { style: Object.assign({}, styles.tag, styles.tagBrand) }, tx('residentTag')) : null,
                 h('span', { style: styles.tag }, sourceLabel(s.source)),
                 s.modelInvocable ? null : h('span', { style: Object.assign({}, styles.tag, styles.tagWarn) }, tx('onlyManual')),
                 isPending ? h('span', { style: Object.assign({}, styles.tag, styles.tagBrand) }, tx('pendingTag')) : null,
@@ -990,11 +1032,22 @@ window.__ModuleLoader__.load({
               h('div', { style: styles.skillDesc, title: s.description || '' }, s.description || ''),
             ),
             h('div', { style: styles.rowActions },
-              h(ToggleSwitch, { checked: isOn, disabled: lock || !!pendingSkill, label: s.name + (isOn ? ' — ' + tx('on') : ' — ' + tx('off')), onChange: function () { toggleSkill(s) } }),
               h(Button, {
-                small: true, variant: 'danger', action: 'delete-skill', disabled: lock || !s.deletable,
-                title: s.deletable ? (tx('del') + ' ' + s.name) : tx('builtinNoDelete'),
-                ariaLabel: s.deletable ? (tx('del') + ' ' + s.name) : (tx('builtinNoDelete') + '：' + s.name),
+                small: true, action: 'toggle-resident', pressed: isResident, disabled: lock || !!pendingSkill,
+                title: isResident ? tx('residentUnsetTitle', s.name) : tx('residentSetTitle', s.name),
+                ariaLabel: (isResident ? tx('residentUnsetTitle', s.name) : tx('residentSetTitle', s.name)),
+                style: isResident ? { borderColor: 'var(--dsw-alias-brand-primary)', color: 'var(--dsw-alias-brand-primary)', fontWeight: 600 } : null,
+                onClick: function () { toggleResident(s) },
+              }, '📌 ' + tx('residentBtn')),
+              h(ToggleSwitch, {
+                checked: isOn, disabled: lock || !!pendingSkill || isResident,
+                label: isResident ? s.name + ' — ' + tx('residentLockedOn') : (s.name + (isOn ? ' — ' + tx('on') : ' — ' + tx('off'))),
+                onChange: function () { toggleSkill(s) },
+              }),
+              h(Button, {
+                small: true, variant: 'danger', action: 'delete-skill', disabled: lock || !s.deletable || isResident || !!pendingSkill,
+                title: isResident ? tx('residentNoDelete') : (s.deletable ? (tx('del') + ' ' + s.name) : tx('builtinNoDelete')),
+                ariaLabel: isResident ? (tx('residentNoDelete') + '：' + s.name) : (s.deletable ? (tx('del') + ' ' + s.name) : (tx('builtinNoDelete') + '：' + s.name)),
                 onClick: function () { askDeleteSkill(s) },
               }, tx('del')),
             ),

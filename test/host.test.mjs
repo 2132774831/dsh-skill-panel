@@ -150,6 +150,8 @@ let snap = (await call('GET', '/dsh-skill-panel/state?sessionId=sess-1')).json
 assert.equal(snap.ok, true)
 assert.deepEqual(snap.skills.map(s => s.name), ['alpha', 'beta', 'gamma'])
 assert.equal(snap.skills.every(s => s.enabled), true)
+assert.deepEqual(snap.resident, [])
+assert.equal(snap.skills.every(s => s.resident === false), true)
 assert.equal(snap.display.none, true)
 assert.equal(snap.display.skills.length, 0)
 
@@ -344,7 +346,7 @@ server.close()
 /* ---------- 13a. 右上角显示开关（偏好持久化） ---------- */
 snap = (await call('GET', '/dsh-skill-panel/state?sessionId=sess-1')).json
 assert.equal(snap.ui.showHeaderStatus, true)
-assert.equal(snap.plugin.version, '0.2.0')
+assert.equal(snap.plugin.version, '0.3.0')
 assert.equal(snap.trashDir, path.join(DSH_HOME, 'skill-panel', 'trash'))
 let sessResp = (await call('GET', '/dsh-skill-panel/session?sessionId=sess-1')).json
 assert.equal(sessResp.showHeaderStatus, true)
@@ -438,6 +440,128 @@ const panelMode = (await call('GET', '/dsh-skill-panel/state')).json.modes.find(
 r = await call('POST', '/dsh-skill-panel/modes/delete', { id: panelMode.id })
 assert.equal(r.status, 200)
 
+/* ---------- 13d. 常驻 skill：始终可用，但仍是按需调用；由用户显式开关 ---------- */
+snap = (await call('GET', '/dsh-skill-panel/state?sessionId=sess-1')).json
+assert.deepEqual(snap.resident, [])
+assert.equal(snap.disabled.includes('gamma'), false)
+
+// 参数与存在性校验
+r = await call('POST', '/dsh-skill-panel/skill/resident', { name: 'no-such-skill', resident: true })
+assert.equal(r.status, 404)
+r = await call('POST', '/dsh-skill-panel/skill/resident', { name: '../alpha', resident: true })
+assert.equal(r.status, 400)
+r = await call('POST', '/dsh-skill-panel/skill/resident', { name: 'alpha', resident: 'yes' })
+assert.equal(r.status, 400)
+
+// 先全局停用 gamma（模拟已经被用户关掉的 skill），再把它设为常驻：应当自动恢复为启用并从隐藏名单消失。
+r = await call('POST', '/dsh-skill-panel/skill', { name: 'gamma', enabled: false, sessionId: 'sess-1' })
+assert.equal(r.status, 200, r.raw)
+assert.deepEqual(r.json.disabled, ['gamma'])
+assert.deepEqual((await provider.list()).map(c => c.name), ['gamma'])
+
+r = await call('POST', '/dsh-skill-panel/skill/resident', { name: 'gamma', resident: true, sessionId: 'sess-1' })
+assert.equal(r.status, 200, r.raw)
+assert.equal(r.json.saved, 'resident')
+assert.deepEqual(r.json.resident, ['gamma'])
+assert.equal(r.json.disabled.includes('gamma'), false)
+let gammaRow = r.json.skills.find(s => s.name === 'gamma')
+assert.equal(gammaRow.resident, true)
+assert.equal(gammaRow.enabled, true)
+assert.deepEqual(await provider.list(), [], 'resident skill is never shadowed')
+assert.deepEqual((await skillsService.snapshot({ scope: agent })).skills.filter(s => s.invocation.modelInvocable).map(s => s.name), ['alpha', 'beta', 'gamma'])
+
+// 常驻不能被全局停用
+r = await call('POST', '/dsh-skill-panel/skill', { name: 'gamma', enabled: false, sessionId: 'sess-1' })
+assert.equal(r.status, 409)
+assert.match(r.json.error.message, /常驻/)
+// 也不能被会话级停用；use_skill / enable_skill 不会重复加挂
+out = await tools.get('skill_manager').execute({ action: 'disable_skill', name: 'gamma' }, exec)
+assert.match(out, /^Error: .*常驻/)
+snap = (await call('GET', '/dsh-skill-panel/state?sessionId=sess-1')).json
+assert.equal(snap.disabled.includes('gamma'), false)
+assert.equal(snap.session.blocked.includes('gamma'), false)
+assert.deepEqual(await provider.list(), [])
+out = await tools.get('skill_manager').execute({ action: 'use_skill', name: 'gamma' }, exec)
+assert.match(out, /是常驻 skill/)
+assert.match(out, /其中常驻 1/)
+out = await tools.get('skill_manager').execute({ action: 'enable_skill', name: 'gamma' }, exec)
+assert.match(out, /是常驻 skill/)
+
+// 模式里不包含 gamma，但常驻照样出现在目录/面板/给模型的说明里，且只是「可用」不是自动调用。
+r = await call('POST', '/dsh-skill-panel/modes/save', { name: '只留alpha', description: '常驻测试', skills: ['alpha'] })
+assert.equal(r.status, 200, r.raw)
+const residentModeId = r.json.modes.find(m => m.name === '只留alpha').id
+out = await tools.get('skill_manager').execute({ action: 'use_mode', name: '只留alpha' }, exec)
+assert.match(out, /已切换到模式「只留alpha」/)
+assert.match(out, /alpha、gamma/)
+assert.match(out, /常驻 skill 始终可用：gamma/)
+snap = (await call('GET', '/dsh-skill-panel/state?sessionId=sess-1')).json
+assert.deepEqual(snap.session.active, ['alpha'], 'resident is not forcibly injected into mode membership')
+assert.equal(snap.display.label, '只留alpha')
+assert.deepEqual(snap.display.skills, ['alpha', 'gamma'], 'mode + resident is the effective visible set')
+assert.equal(snap.display.none, false)
+assert.deepEqual((await provider.list()).map(c => c.name), ['beta'], 'ordinary non-mode skill is hidden, resident is not')
+assert.deepEqual((await skillsService.snapshot({ scope: agent })).skills.filter(s => s.invocation.modelInvocable).map(s => s.name), ['alpha', 'gamma'])
+assert.equal(snap.session.invoked.includes('gamma'), false, 'resident is available on demand, not marked invoked automatically')
+assert.match(sections.get('skill-panel:guide').text(), /常驻 skill（任何模式下都可用/)
+assert.match(sections.get('skill-panel:guide').text(), /只允许这些 skill：alpha、gamma/)
+
+// 普通 skill 在该模式下仍可按原逻辑加挂 / 停用，常驻始终保留
+out = await tools.get('skill_manager').execute({ action: 'use_skill', name: 'beta' }, exec)
+assert.match(out, /加挂到当前模式/)
+snap = (await call('GET', '/dsh-skill-panel/state?sessionId=sess-1')).json
+assert.deepEqual(snap.session.active, ['alpha', 'beta'])
+assert.deepEqual(snap.display.skills, ['alpha', 'beta', 'gamma'])
+out = await tools.get('skill_manager').execute({ action: 'disable_skill', name: 'beta' }, exec)
+assert.match(out, /已在本会话停用「beta」/)
+snap = (await call('GET', '/dsh-skill-panel/state?sessionId=sess-1')).json
+assert.deepEqual(snap.display.skills, ['alpha', 'gamma'])
+assert.deepEqual((await provider.list()).map(c => c.name), ['beta'])
+out = await tools.get('skill_manager').execute({ action: 'clear' }, exec)
+assert.match(out, /常驻 skill 都可用/)
+snap = (await call('GET', '/dsh-skill-panel/state?sessionId=sess-1')).json
+assert.equal(snap.session.active, null)
+assert.equal(snap.display.none, true, 'resident availability alone does not change the idle indicator')
+assert.deepEqual(await provider.list(), [])
+
+// 常驻用户 skill 不能删除；取消常驻后才重新可删
+r = await call('POST', '/dsh-skill-panel/skill/resident', { name: 'alpha', resident: true, sessionId: 'sess-1' })
+assert.equal(r.status, 200, r.raw)
+assert.deepEqual(r.json.resident, ['gamma', 'alpha'])
+assert.equal(r.json.skills.find(s => s.name === 'alpha').resident, true)
+r = await call('POST', '/dsh-skill-panel/skill/delete', { name: 'alpha', sessionId: 'sess-1' })
+assert.equal(r.status, 409)
+assert.match(r.json.error.message, /取消常驻/)
+assert.ok(fs.existsSync(path.join(DSH_HOME, 'skills', 'alpha', 'SKILL.md')), 'resident skill file is not moved')
+let rawState = JSON.parse(fs.readFileSync(path.join(DSH_HOME, 'skill-panel', 'state.json'), 'utf8'))
+assert.equal(rawState.version, 2)
+assert.deepEqual(rawState.resident, ['gamma', 'alpha'])
+assert.equal(rawState.disabled.includes('gamma'), false)
+
+// 取消 gamma 的常驻：恢复普通受控，模式里没选它时就被隐藏
+r = await call('POST', '/dsh-skill-panel/skill/resident', { name: 'gamma', resident: false, sessionId: 'sess-1' })
+assert.equal(r.status, 200, r.raw)
+assert.deepEqual(r.json.resident, ['alpha'])
+assert.equal(r.json.skills.find(s => s.name === 'gamma').resident, false)
+assert.equal(r.json.skills.find(s => s.name === 'gamma').enabled, true)
+out = await tools.get('skill_manager').execute({ action: 'use_mode', name: '只留alpha' }, exec)
+assert.match(out, /已切换到模式「只留alpha」/)
+assert.match(out, /生效的 skill：alpha\n常驻 skill 始终可用：alpha\n/)
+snap = (await call('GET', '/dsh-skill-panel/state?sessionId=sess-1')).json
+assert.deepEqual(snap.display.skills, ['alpha'])
+assert.deepEqual((await provider.list()).map(c => c.name).sort(), ['beta', 'gamma'], 'unpinned gamma is hidden again by the mode')
+await tools.get('skill_manager').execute({ action: 'clear' }, exec)
+
+// 取消剩下的常驻，恢复干净的默认状态
+r = await call('POST', '/dsh-skill-panel/skill/resident', { name: 'alpha', resident: false, sessionId: 'sess-1' })
+assert.equal(r.status, 200, r.raw)
+assert.deepEqual(r.json.resident, [])
+assert.equal(r.json.skills.every(s => s.resident === false), true)
+r = await call('POST', '/dsh-skill-panel/modes/delete', { id: residentModeId })
+assert.equal(r.status, 200)
+out = await tools.get('skill_manager').execute({ action: 'status' }, exec)
+assert.match(out, /常驻 skill（任何模式下都可用，不受停用影响）：（暂无）/)
+
 /* ---------- 14. 卸载清理 ---------- */
 emit('agent/disposed', { agent })
 assert.equal(providers.has(agent), false, 'provider disposed with agent')
@@ -446,7 +570,8 @@ for (const d of cleanups) { try { d() } catch { /* ignore */ } }
 
 /* ---------- 15. 状态持久化 ---------- */
 const persisted = JSON.parse(fs.readFileSync(path.join(DSH_HOME, 'skill-panel', 'state.json'), 'utf8'))
-assert.equal(persisted.version, 1)
+assert.equal(persisted.version, 2)
+assert.deepEqual(persisted.resident, [])
 assert.equal(Array.isArray(persisted.modes), true)
 assert.equal(persisted.modes.length, 0)
 assert.ok(persisted.sessions['sess-1'])
